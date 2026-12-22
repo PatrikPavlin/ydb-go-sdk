@@ -11,6 +11,7 @@ import (
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Operations"
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/balancer"
@@ -87,7 +88,7 @@ func executeQueryRequest(
 	request := &Ydb_Query.ExecuteQueryRequest{
 		SessionId: sessionID,
 		ExecMode:  Ydb_Query.ExecMode(cfg.ExecMode()),
-		TxControl: cfg.TxControl(),
+		TxControl: proto.CloneOf(cfg.TxControl()),
 		Query: &Ydb_Query.ExecuteQueryRequest_QueryContent{
 			QueryContent: &Ydb_Query.QueryContent{
 				Syntax: Ydb_Query.Syntax(cfg.Syntax()),

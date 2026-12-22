@@ -267,6 +267,12 @@ func TestControlEqual(t *testing.T) {
 }
 
 func TestIsBeginTxWithoutCommit(t *testing.T) {
+	t.Run("TableOnly", func(t *testing.T) {
+		ctrl := NewControl(BeginTx(tableOnlyOption{}))
+		require.NotNil(t, ctrl.ToYdbTableTransactionControl().GetBeginTx().GetSnapshotReadOnly())
+		require.False(t, ctrl.IsBeginTxWithoutCommit())
+	})
+
 	t.Run("EmptyControl", func(t *testing.T) {
 		require.False(t, new(Control).IsBeginTxWithoutCommit())
 	})
@@ -279,7 +285,6 @@ func TestIsBeginTxWithoutCommit(t *testing.T) {
 	t.Run("BeginTxWithCommit", func(t *testing.T) {
 		ctrl := NewControl(BeginTx(WithSerializableReadWrite()), CommitTx())
 		require.False(t, ctrl.IsBeginTxWithoutCommit())
-		require.False(t, IsBeginTxWithoutCommit(ctrl.ToYdbQueryTransactionControl()))
 	})
 
 	t.Run("SnapshotReadWriteWithoutCommit", func(t *testing.T) {
@@ -319,4 +324,12 @@ func TestIsBeginTxWithoutCommit(t *testing.T) {
 		ctrl := (*Control)(nil)
 		require.False(t, ctrl.IsBeginTxWithoutCommit())
 	})
+}
+
+type tableOnlyOption struct {
+	SettingsOption
+}
+
+func (tableOnlyOption) ApplyTableTxSettingsOption(settings *Ydb_Table.TransactionSettings) {
+	WithSnapshotReadOnly().ApplyTableTxSettingsOption(settings)
 }

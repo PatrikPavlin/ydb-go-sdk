@@ -46,6 +46,9 @@ func WithTxSettings(txSettings tx.Settings) options.DoTxOption {
 	return options.WithTxSettings(txSettings)
 }
 
+// WithCommit commits the transaction with this query. On a standalone query,
+// place it after [WithTxControl]. It has no effect before the first control.
+// Repeating an equivalent control preserves the commit flag.
 func WithCommit() ExecuteOption {
 	return options.WithCommit()
 }

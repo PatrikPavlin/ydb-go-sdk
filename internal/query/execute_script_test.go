@@ -37,7 +37,7 @@ func TestClientExecuteScriptOperationParams(t *testing.T) {
 				Metadata: xtest.Must(anypb.New(&Ydb_Query.ExecuteScriptMetadata{ExecutionId: "123"})),
 			}, nil
 		},
-	)
+	).Times(2)
 
 	c := &Client{
 		config: config.New(),
@@ -59,6 +59,9 @@ func TestClientExecuteScriptOperationParams(t *testing.T) {
 	require.Equal(t, 3*time.Second, params.GetCancelAfter().AsDuration())
 	// the server rejects a script execution request with the sync operation mode
 	require.Equal(t, Ydb_Operations.OperationParams_ASYNC, params.GetOperationMode())
+
+	_, err = c.ExecuteScript(ctx, "SELECT 1", time.Hour, query.WithTxControl(new(query.TransactionControl)))
+	require.NoError(t, err)
 }
 
 func TestExecuteScriptRejectsIsolation(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/ydb-platform/ydb-go-genproto/Ydb_Query_V1"
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/query/arrow"
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/query/gtrace"
@@ -137,6 +138,13 @@ func createSession(
 func (s *Session) Begin(
 	ctx context.Context,
 	txSettings query.TransactionSettings,
+) (query.Transaction, error) {
+	return s.begin(ctx, txSettings.ToYdbQuerySettings())
+}
+
+func (s *Session) begin(
+	ctx context.Context,
+	txSettings *Ydb_Query.TransactionSettings,
 ) (
 	tx query.Transaction, finalErr error,
 ) {

@@ -446,13 +446,13 @@ func doTx(
 	ctx context.Context,
 	pool sessionPool,
 	op query.TxOperation,
-	txSettings tx.Settings,
+	txSettings *Ydb_Query.TransactionSettings,
 	callTrace *trace.Query,
 	opts ...retry.Option,
 ) (finalErr error) {
 	err := do(ctx, pool, func(ctx context.Context, s *Session) (opErr error) {
 		return withSessionTrace(s, callTrace, func() error {
-			tx, err := s.Begin(ctx, txSettings)
+			tx, err := s.begin(ctx, txSettings)
 			if err != nil {
 				return xerrors.WithStackTrace(err)
 			}
@@ -485,8 +485,18 @@ func validateTxControl(settings executeSettings) error {
 	if settings.HasIsolationConflict() {
 		return xerrors.WithStackTrace(errConflictingTxOptions)
 	}
-	if tx.IsBeginTxWithoutCommit(settings.TxControl()) {
-		return xerrors.WithStackTrace(query.ErrTxControlWithoutCommit)
+	control := settings.TxControl()
+	if control != nil && control.GetTxSelector() == nil {
+		return xerrors.WithStackTrace(errEmptyTxControl)
+	}
+	switch control.GetBeginTx().GetTxMode().(type) {
+	case *Ydb_Query.TransactionSettings_SerializableReadWrite,
+		*Ydb_Query.TransactionSettings_StrictSerializableReadWrite,
+		*Ydb_Query.TransactionSettings_SnapshotReadWrite,
+		*Ydb_Query.TransactionSettings_ReadCommittedReadWrite:
+		if !control.GetCommitTx() {
+			return xerrors.WithStackTrace(query.ErrTxControlWithoutCommit)
+		}
 	}
 
 	return nil

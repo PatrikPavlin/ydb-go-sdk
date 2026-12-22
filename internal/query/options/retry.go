@@ -1,6 +1,7 @@
 package options
 
 import (
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/query/gtrace"
@@ -39,8 +40,7 @@ type (
 	doTxSettings struct {
 		doSettings
 
-		txSettings        tx.Settings
-		txSettingsSet     bool
+		txSettings        *Ydb_Query.TransactionSettings
 		isolationConflict bool
 		lazyTx            *bool
 	}
@@ -93,7 +93,7 @@ func (s *doSettings) Label() string {
 	return s.label
 }
 
-func (s *doTxSettings) TxSettings() tx.Settings {
+func (s *doTxSettings) TxSettings() *Ydb_Query.TransactionSettings {
 	return s.txSettings
 }
 
@@ -123,15 +123,12 @@ func (opts RetryOptionsOption) applyDoTxOption(s *doTxSettings) {
 }
 
 func (opt doTxSettingsOption) applyDoTxOption(opts *doTxSettings) {
-	if opts.txSettingsSet {
-		if !proto.Equal(opts.txSettings.ToYdbQuerySettings(), opt.txSettings.ToYdbQuerySettings()) {
-			opts.isolationConflict = true
-		}
-
-		return
+	settings := opt.txSettings.ToYdbQuerySettings()
+	if opts.txSettings == nil {
+		opts.txSettings = proto.CloneOf(settings)
+	} else if !proto.Equal(opts.txSettings, settings) {
+		opts.isolationConflict = true
 	}
-	opts.txSettingsSet = true
-	opts.txSettings = opt.txSettings
 }
 
 func (opt lazyTxOption) applyDoTxOption(opts *doTxSettings) {
@@ -188,7 +185,6 @@ func ParseDoOpts(t *trace.Query, opts ...DoOption) (s *doSettings) {
 
 func ParseDoTxOpts(t *trace.Query, opts ...DoTxOption) (s *doTxSettings) {
 	s = &doTxSettings{
-		txSettings: tx.NewSettings(tx.WithDefaultTxMode()),
 		doSettings: doSettings{
 			trace: t,
 		},
@@ -198,6 +194,9 @@ func ParseDoTxOpts(t *trace.Query, opts ...DoTxOption) (s *doTxSettings) {
 		if opt != nil {
 			opt.applyDoTxOption(s)
 		}
+	}
+	if s.txSettings == nil {
+		s.txSettings = tx.NewSettings(tx.WithDefaultTxMode()).ToYdbQuerySettings()
 	}
 
 	return s

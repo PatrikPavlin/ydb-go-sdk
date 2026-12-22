@@ -2,12 +2,12 @@ package query
 
 import (
 	"context"
-	"fmt"
 	"sync/atomic"
 
 	"github.com/ydb-platform/ydb-go-genproto/Ydb_Query_V1"
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/query/gtrace"
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/query/options"
@@ -30,7 +30,7 @@ type (
 		baseTx.LazyID
 
 		s               *Session
-		txSettings      query.TransactionSettings
+		txSettings      *Ydb_Query.TransactionSettings
 		commitTimestamp atomic.Pointer[query.VirtualTimestamp]
 
 		completed bool
@@ -51,7 +51,7 @@ func (tx *Transaction) onCommitTimestamp(timestamp *query.VirtualTimestamp) {
 func begin(
 	ctx context.Context,
 	s *Session,
-	txSettings query.TransactionSettings,
+	txSettings *Ydb_Query.TransactionSettings,
 ) (txID string, finalErr error) {
 	onDone := gtrace.QueryOnSessionBeginTransaction(s.trace, &ctx,
 		stack.FunctionID("github.com/ydb-platform/ydb-go-sdk/v3/internal/query.begin"),
@@ -64,7 +64,7 @@ func begin(
 	response, err := s.client.BeginTransaction(ctx,
 		&Ydb_Query.BeginTransactionRequest{
 			SessionId:  s.ID(),
-			TxSettings: txSettings.ToYdbQuerySettings(),
+			TxSettings: proto.CloneOf(txSettings),
 		},
 	)
 	if err != nil {
@@ -208,16 +208,6 @@ func (tx *Transaction) NodeID() uint32 {
 	return tx.s.NodeID()
 }
 
-func (tx *Transaction) txControl() *baseTx.Control {
-	if tx.ID() != baseTx.LazyTxID {
-		return baseTx.NewControl(baseTx.WithTxID(tx.ID()))
-	}
-
-	return baseTx.NewControl(
-		baseTx.BeginTx(tx.txSettings...),
-	)
-}
-
 func (tx *Transaction) Exec(ctx context.Context, q string, opts ...options.Execute) (finalErr error) {
 	txSettings, err := tx.executeSettings(opts...)
 	if err != nil {
@@ -278,42 +268,20 @@ func (tx *Transaction) Exec(ctx context.Context, q string, opts ...options.Execu
 
 func (tx *Transaction) executeSettings(opts ...options.Execute) (_ executeSettings, finalErr error) {
 	opts = tx.s.withDefaultExecuteOptions(opts...)
-	filteredOpts := make([]options.Execute, 0, len(opts))
-	for _, opt := range opts {
-		if opt == nil {
-			return nil, xerrors.WithStackTrace(errNilOption)
-		}
-		if _, has := opt.(options.ExecuteNoTx); has {
-			// ExecuteNoTx options are normally not allowed on transactions.
-			// However, if the option is a TxControl and its value matches the
-			// transaction's TxControl settings used to begin the transaction,
-			// we allow it but filter it out (since we'll use tx.txControl() instead).
-			// TxControlOption is defined as type TxControlOption tx.Control
-			if txControlOpt, ok := opt.(*options.TxControlOption); ok {
-				providedControl := (*baseTx.Control)(txControlOpt)
-				// Compare against the original txSettings used to begin the transaction,
-				// not against the current txControl() which may use TxID
-				expectedControl := baseTx.NewControl(baseTx.BeginTx(tx.txSettings...))
 
-				if providedControl.Equal(expectedControl) {
-					// Matching TxControl - skip it and continue (don't add to filteredOpts)
-					continue
-				}
-			}
-
-			return nil, xerrors.WithStackTrace(
-				fmt.Errorf("%T: %w", opt, ErrOptionNotForTxExecute),
-			)
-		}
-		// Add non-ExecuteNoTx options to filtered list
-		filteredOpts = append(filteredOpts, opt)
+	// Compare legacy controls against the original begin settings, even after the transaction has an ID.
+	control := &Ydb_Query.TransactionControl{
+		TxSelector: &Ydb_Query.TransactionControl_BeginTx{BeginTx: tx.txSettings},
 	}
-
-	settings := options.ExecuteSettings(append([]options.Execute{
-		options.WithTxControl(tx.txControl()),
-	}, filteredOpts...)...)
+	settings := options.ExecuteSettingsWithTxControl(control, opts...)
+	if settings == nil {
+		return nil, xerrors.WithStackTrace(errNilOption)
+	}
 	if settings.HasIsolationConflict() {
 		return nil, xerrors.WithStackTrace(ErrOptionNotForTxExecute)
+	}
+	if id := tx.ID(); id != baseTx.LazyTxID {
+		control.TxSelector = &Ydb_Query.TransactionControl_TxId{TxId: id}
 	}
 
 	return settings, nil

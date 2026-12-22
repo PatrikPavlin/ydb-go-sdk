@@ -14,14 +14,14 @@ func TestIsolationReuse(t *testing.T) {
 		SerializableRW, StrictSerializableRW, SnapshotRO, SnapshotRW,
 		OnlineRO, OnlineROWithInconsistentReads, StaleRO,
 	} {
-		settings := ParseDoTxOpts(nil, level).TxSettings()
+		settings := level.TxSettings()
 		expected := settings.ToYdbQuerySettings()
 		settings[0] = nil
 
 		execute := ExecuteSettings(level).TxControl()
 		require.True(t, proto.Equal(expected, execute.GetBeginTx()), "isolation %d", level)
 		next := ParseDoTxOpts(nil, level).TxSettings()
-		require.True(t, proto.Equal(expected, next.ToYdbQuerySettings()), "isolation %d", level)
+		require.True(t, proto.Equal(expected, next), "isolation %d", level)
 	}
 }
 
@@ -29,6 +29,11 @@ func TestUnknownIsolation(t *testing.T) {
 	require.PanicsWithValue(t, "unknown transaction isolation", func() {
 		Isolation(-1).TxSettings()
 	})
+}
+
+func TestDefaultDoTxIsolation(t *testing.T) {
+	require.NotNil(t, ParseDoTxOpts(nil).TxSettings().GetSerializableReadWrite())
+	require.Nil(t, ParseDoTxOpts(nil, WithTxSettings(nil)).TxSettings().GetTxMode())
 }
 
 func TestIsolationConflict(t *testing.T) {
@@ -49,6 +54,9 @@ func TestExecuteSettingsLabelAfterIsolationConflict(t *testing.T) {
 func TestRepeatedTxControlWithCommit(t *testing.T) {
 	control := tx.NewControl(tx.WithTxID("active"))
 	other := WithTxControl(tx.NewControl(tx.WithTxID("active")))
+	require.False(t, ExecuteSettings(WithCommit(), WithTxControl(control), other).TxControl().GetCommitTx())
+	require.True(t, ExecuteSettings(WithTxControl(control), other, WithCommit()).TxControl().GetCommitTx())
+
 	settings := ExecuteSettings(WithTxControl(control), WithCommit(), other)
 	require.False(t, settings.HasIsolationConflict())
 	require.Equal(t, "active", settings.TxControl().GetTxId())

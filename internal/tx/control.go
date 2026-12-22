@@ -32,7 +32,9 @@ func (ctrl *Control) ToYdbQueryTransactionControl() *Ydb_Query.TransactionContro
 	txControl := &Ydb_Query.TransactionControl{
 		CommitTx: ctrl.commit,
 	}
-	ctrl.selector.applyQueryTxSelector(txControl)
+	if ctrl.selector != nil {
+		ctrl.selector.applyQueryTxSelector(txControl)
+	}
 
 	return txControl
 }
@@ -69,24 +71,33 @@ func (ctrl *Control) Equal(other *Control) bool {
 	)
 }
 
-// IsBeginTxWithoutCommit reports whether a read-write transaction would be left open.
+// IsBeginTxWithoutCommit checks if the control has BeginTx selector but no CommitTx flag set
+// This only returns true for READ-WRITE transactions without commit.
+// Read-only transactions don't need CommitTx.
 func (ctrl *Control) IsBeginTxWithoutCommit() bool {
-	if ctrl == nil || ctrl.selector == nil || ctrl.commit {
+	if ctrl == nil {
+		return false
+	}
+	opts, ok := ctrl.selector.(beginTxOptions)
+	if !ok || ctrl.commit {
 		return false
 	}
 
-	return IsBeginTxWithoutCommit(ctrl.ToYdbQueryTransactionControl())
-}
-
-func IsBeginTxWithoutCommit(ctrl *Ydb_Query.TransactionControl) bool {
-	switch ctrl.GetBeginTx().GetTxMode().(type) {
-	case *Ydb_Query.TransactionSettings_SerializableReadWrite,
-		*Ydb_Query.TransactionSettings_StrictSerializableReadWrite,
-		*Ydb_Query.TransactionSettings_SnapshotReadWrite:
-		return !ctrl.GetCommitTx()
-	default:
-		return false
+	// Check if this is a read-write transaction mode
+	// Read-only modes don't require CommitTx
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		// Check if it's a read-write mode
+		switch opt.(type) {
+		case serializableReadWriteTxSettingsOption, strictSerializableReadWriteTxSettingsOption,
+			snapshotReadWriteTxSettingsOption:
+			return true
+		}
 	}
+
+	return false
 }
 
 var (

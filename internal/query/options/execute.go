@@ -61,10 +61,6 @@ type (
 		applyExecuteOption(s *executeSettings)
 	}
 
-	ExecuteNoTx interface {
-		thisOptionIsNotForExecuteOnTx()
-	}
-
 	// execute options
 	callOptionsOption []grpc.CallOption
 	txCommitOption    struct{}
@@ -72,8 +68,7 @@ type (
 	parametersOption  struct {
 		params params.Parameters
 	}
-	TxControlOption tx.Control
-	txControlOption = TxControlOption
+	txControlOption tx.Control
 	syntaxOption    = Syntax
 	statsModeOption struct {
 		mode     StatsMode
@@ -138,8 +133,6 @@ func (txControl *txControlOption) applyExecuteOption(s *executeSettings) {
 	s.txControl = control
 }
 
-func (txControl *txControlOption) thisOptionIsNotForExecuteOnTx() {}
-
 func (syntax Syntax) applyExecuteOption(s *executeSettings) {
 	s.syntax = syntax
 }
@@ -199,11 +192,25 @@ func defaultExecuteSettings() executeSettings {
 }
 
 func ExecuteSettings(opts ...Execute) *executeSettings {
+	return ExecuteSettingsWithTxControl(nil, opts...)
+}
+
+func ExecuteSettingsWithTxControl(control *Ydb_Query.TransactionControl, opts ...Execute) *executeSettings {
 	settings := defaultExecuteSettings()
+	settings.txControl = control
+	settings.txControlSet = control != nil
 
 	for _, opt := range opts {
-		if opt != nil {
-			opt.applyExecuteOption(&settings)
+		if opt == nil {
+			if control != nil {
+				return nil
+			}
+
+			continue
+		}
+		opt.applyExecuteOption(&settings)
+		if control != nil && settings.isolationConflict {
+			break
 		}
 	}
 

@@ -20,6 +20,7 @@ var (
 	errWrongNextResultSetIndex = errors.New("wrong result set index")
 	errWrongResultSetIndex     = errors.New("critical violation of the logic - wrong result set index")
 	errConflictingTxOptions    = errors.New("conflicting transaction options")
+	errEmptyTxControl          = errors.New("transaction control has no selector")
 	errScriptIsolation         = errors.New("ExecuteScript does not support transaction isolation")
 	errNilOption               = errors.New("nil option")
 	errExecuteOnCompletedTx    = errors.New("execute on completed transaction")

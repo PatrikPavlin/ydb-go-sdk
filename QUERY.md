@@ -38,7 +38,8 @@ Queries on an open transaction inherit its isolation level. Passing a level to t
 The SDK accepts equivalent transaction options in any order. For example, `query.SnapshotRO`
 and `query.WithTxControl(query.SnapshotReadOnlyTxControl())` both request a committed snapshot read.
 A different mode, transaction ID or commit flag returns an error before execution.
-The separate `query.WithCommit()` option still applies when a control is repeated.
+For a standalone query, place `query.WithCommit()` after `query.WithTxControl(...)`.
+It has no effect before the first control. Repeating an equivalent control preserves the commit flag.
 An explicit `query.ImplicitTxControl()` conflicts with a named level. `ExecuteScript` rejects isolation levels.
 
 Use `query.OnlineRO`, `query.OnlineROWithInconsistentReads` and `query.StaleRO` for standalone reads.

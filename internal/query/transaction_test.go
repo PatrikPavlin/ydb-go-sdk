@@ -41,7 +41,7 @@ func TestBegin(t *testing.T) {
 			},
 		}, nil)
 		t.Log("begin")
-		txID, err := begin(ctx, newTestSessionWithClient("123", client, false), query.TxSettings())
+		txID, err := begin(ctx, newTestSessionWithClient("123", client, false), &Ydb_Query.TransactionSettings{})
 		require.NoError(t, err)
 		require.Equal(t, "123", txID)
 	})
@@ -51,7 +51,7 @@ func TestBegin(t *testing.T) {
 		client := NewMockQueryServiceClient(ctrl)
 		client.EXPECT().BeginTransaction(gomock.Any(), gomock.Any()).Return(nil, grpcStatus.Error(grpcCodes.Unavailable, ""))
 		t.Log("begin")
-		_, err := begin(ctx, newTestSessionWithClient("123", client, false), query.TxSettings())
+		_, err := begin(ctx, newTestSessionWithClient("123", client, false), &Ydb_Query.TransactionSettings{})
 		require.Error(t, err)
 		require.True(t, xerrors.IsTransportError(err, grpcCodes.Unavailable))
 	})
@@ -63,7 +63,7 @@ func TestBegin(t *testing.T) {
 			xerrors.Operation(xerrors.WithStatusCode(Ydb.StatusIds_UNAVAILABLE)),
 		)
 		t.Log("begin")
-		_, err := begin(ctx, newTestSessionWithClient("123", client, false), query.TxSettings())
+		_, err := begin(ctx, newTestSessionWithClient("123", client, false), &Ydb_Query.TransactionSettings{})
 		require.Error(t, err)
 		require.True(t, xerrors.IsOperationError(err, Ydb.StatusIds_UNAVAILABLE))
 	})
@@ -563,7 +563,7 @@ func TestTransactionRejectsIsolation(t *testing.T) {
 
 	tx := &Transaction{
 		s:          newTestSessionWithClient("s", NewMockQueryServiceClient(gomock.NewController(t)), false),
-		txSettings: query.SnapshotRO.TxSettings(),
+		txSettings: query.SnapshotRO.TxSettings().ToYdbQuerySettings(),
 	}
 	for _, id := range []string{baseTx.LazyTxID, "active"} {
 		tx.SetTxID(id)
@@ -572,6 +572,12 @@ func TestTransactionRejectsIsolation(t *testing.T) {
 			require.ErrorIs(t, err, query.ErrOptionNotForTxExecute)
 		}
 	}
+}
+
+func TestEmptyTxControl(t *testing.T) {
+	s := newTestSessionWithClient("s", NewMockQueryServiceClient(gomock.NewController(t)), false)
+	err := s.Exec(t.Context(), "SELECT 1", query.WithTxControl(new(query.TransactionControl)))
+	require.ErrorIs(t, err, errEmptyTxControl)
 }
 
 func TestSessionRejectsConflictingTxOptions(t *testing.T) {
@@ -633,6 +639,15 @@ func TestDoTxRejectsConflictingTxOptions(t *testing.T) {
 }
 
 func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
+	t.Run("FirstInvalidOption", func(t *testing.T) {
+		tx := &Transaction{s: newTestSessionWithClient("s", nil, false)}
+		control := query.WithTxControl(query.ImplicitTxControl())
+		_, err := tx.executeSettings(control, nil)
+		require.ErrorIs(t, err, ErrOptionNotForTxExecute)
+		_, err = tx.executeSettings(nil, control)
+		require.ErrorIs(t, err, errNilOption)
+	})
+
 	t.Run("MatchingTxControlWithLazyTx", func(t *testing.T) {
 		e := fixenv.New(t)
 		// Create a transaction without setting its ID (lazy transaction)
@@ -642,7 +657,7 @@ func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
 				return id
 			}(),
 			s:          SessionOverGrpcMock(e),
-			txSettings: query.TxSettings(query.WithSerializableReadWrite()),
+			txSettings: query.TxSettings(query.WithSerializableReadWrite()).ToYdbQuerySettings(),
 		}
 
 		// Try to execute with the same TxControl
@@ -670,7 +685,7 @@ func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
 				return id
 			}(),
 			s:          SessionOverGrpcMock(e),
-			txSettings: query.TxSettings(query.WithSerializableReadWrite()),
+			txSettings: query.TxSettings(query.WithSerializableReadWrite()).ToYdbQuerySettings(),
 		}
 
 		// Try to execute with a different TxControl (SnapshotReadOnly)
@@ -691,7 +706,7 @@ func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
 				return id
 			}(),
 			s:          SessionOverGrpcMock(e),
-			txSettings: query.TxSettings(query.WithSerializableReadWrite()),
+			txSettings: query.TxSettings(query.WithSerializableReadWrite()).ToYdbQuerySettings(),
 		}
 
 		// Try to execute with the same TxControl but with commit flag
@@ -713,7 +728,7 @@ func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
 				return id
 			}(),
 			s:          SessionOverGrpcMock(e),
-			txSettings: query.TxSettings(query.WithSerializableReadWrite()),
+			txSettings: query.TxSettings(query.WithSerializableReadWrite()).ToYdbQuerySettings(),
 		}
 
 		// Try to execute with a TxControl that matches the txSettings used to begin the transaction
@@ -739,7 +754,7 @@ func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
 				return id
 			}(),
 			s:          SessionOverGrpcMock(e),
-			txSettings: query.TxSettings(query.WithSerializableReadWrite()),
+			txSettings: query.TxSettings(query.WithSerializableReadWrite()).ToYdbQuerySettings(),
 		}
 
 		// Try to execute with a TxControl that uses a different transaction mode
@@ -761,7 +776,7 @@ func TestTransactionExecuteSettingsWithTxControl(t *testing.T) {
 				return id
 			}(),
 			s:          SessionOverGrpcMock(e),
-			txSettings: query.TxSettings(query.WithSnapshotReadOnly()),
+			txSettings: query.TxSettings(query.WithSnapshotReadOnly()).ToYdbQuerySettings(),
 		}
 
 		// Try to execute with a TxControl that tries to begin a different transaction type

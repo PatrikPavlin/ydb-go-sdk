@@ -256,10 +256,11 @@ func TestStatsMode(t *testing.T) {
 	})
 }
 
-func TestThisOptionIsNotForExecuteOnTx(t *testing.T) {
-	txCtrl := (*txControlOption)(tx.NewControl(tx.WithTxID("test")))
-	// Should not panic
-	txCtrl.thisOptionIsNotForExecuteOnTx()
+func TestExecuteSettingsWithTxControl(t *testing.T) {
+	control := tx.SerializableReadWriteTxControl().ToYdbQueryTransactionControl()
+	require.Nil(t, ExecuteSettingsWithTxControl(control, nil))
+	require.True(t, ExecuteSettingsWithTxControl(control, SnapshotRO).HasIsolationConflict())
+	require.Equal(t, "label", ExecuteSettings(nil, WithLabel("label")).Label())
 }
 
 func TestWithResultFormatArrow(t *testing.T) {

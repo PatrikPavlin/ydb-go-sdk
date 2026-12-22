@@ -90,6 +90,36 @@ func TestCreateSessionDoesNotRetryNonRetryableErrorAfterAttemptContextDeadline(t
 	require.True(t, xerrors.IsOperationError(err, Ydb.StatusIds_BAD_REQUEST))
 }
 
+func TestClientExecRetryPreservesTxControl(t *testing.T) {
+	ctx := t.Context()
+	ctrl := gomock.NewController(t)
+	service := NewMockQueryServiceClient(ctrl)
+	stream := newExecuteQueryStreamMock(ctrl)
+	stream.EXPECT().Recv().Return(&Ydb_Query.ExecuteQueryResponsePart{Status: Ydb.StatusIds_SUCCESS}, nil)
+	stream.EXPECT().Recv().Return(nil, io.EOF)
+
+	committed := gomock.Cond(func(v any) bool {
+		return v.(*Ydb_Query.ExecuteQueryRequest).GetTxControl().GetCommitTx()
+	})
+	gomock.InOrder(
+		service.EXPECT().ExecuteQuery(gomock.Any(), committed).DoAndReturn(
+			func(_ context.Context, req *Ydb_Query.ExecuteQueryRequest, _ ...grpc.CallOption) (
+				Ydb_Query_V1.QueryService_ExecuteQueryClient, error,
+			) {
+				req.TxControl.CommitTx = false
+
+				return nil, xerrors.Transport(grpcStatus.Error(grpcCodes.Unavailable, ""))
+			},
+		),
+		service.EXPECT().ExecuteQuery(gomock.Any(), committed).Return(stream, nil),
+	)
+	client, err := newWithQueryServiceClient(ctx, service, nil, config.New(config.AllowImplicitSessions()))
+	require.NoError(t, err)
+	defer func() { _ = client.Close(ctx) }()
+
+	require.NoError(t, client.Exec(ctx, "SELECT 1", query.SerializableRW, query.WithIdempotent()))
+}
+
 func TestClient(t *testing.T) {
 	ctx := t.Context()
 	t.Run("createSession", func(t *testing.T) {
@@ -321,7 +351,7 @@ func TestClient(t *testing.T) {
 					}()
 
 					return tx.Exec(ctx, "")
-				}, tx.NewSettings(tx.WithDefaultTxMode()), nil)
+				}, tx.NewSettings(tx.WithDefaultTxMode()).ToYdbQuerySettings(), nil)
 				require.NoError(t, err)
 			})
 			t.Run("NoLazyTx", func(t *testing.T) {
@@ -425,7 +455,7 @@ func TestClient(t *testing.T) {
 					}()
 
 					return tx.Exec(ctx, "")
-				}, tx.NewSettings(tx.WithDefaultTxMode()), nil)
+				}, tx.NewSettings(tx.WithDefaultTxMode()).ToYdbQuerySettings(), nil)
 				require.NoError(t, err)
 			})
 		})
@@ -451,7 +481,7 @@ func TestClient(t *testing.T) {
 				}
 
 				return nil
-			}, tx.NewSettings(tx.WithDefaultTxMode()), nil)
+			}, tx.NewSettings(tx.WithDefaultTxMode()).ToYdbQuerySettings(), nil)
 			require.NoError(t, err)
 			require.Equal(t, 10, counter)
 		})
@@ -505,7 +535,7 @@ func TestClient(t *testing.T) {
 							return newTestSessionWithClient("123", client, true), nil
 						}), func(ctx context.Context, tx query.TxActor) error {
 							return tx.Exec(ctx, "")
-						}, tx.NewSettings(tx.WithSerializableReadWrite()), nil)
+						}, tx.NewSettings(tx.WithSerializableReadWrite()).ToYdbQuerySettings(), nil)
 						require.NoError(t, err)
 						require.Zero(t, txInFlight)
 					})
@@ -557,7 +587,7 @@ func TestClient(t *testing.T) {
 							return newTestSessionWithClient("123", client, true), nil
 						}), func(ctx context.Context, tx query.TxActor) error {
 							return tx.Exec(ctx, "", options.WithCommit())
-						}, tx.NewSettings(tx.WithSerializableReadWrite()), nil)
+						}, tx.NewSettings(tx.WithSerializableReadWrite()).ToYdbQuerySettings(), nil)
 						require.NoError(t, err)
 						require.Zero(t, txInFlight)
 					})
@@ -650,7 +680,7 @@ func TestClient(t *testing.T) {
 							}
 
 							return tx.Exec(ctx, "")
-						}, tx.NewSettings(tx.WithSerializableReadWrite()), nil)
+						}, tx.NewSettings(tx.WithSerializableReadWrite()).ToYdbQuerySettings(), nil)
 						require.NoError(t, err)
 					})
 				})
@@ -731,7 +761,7 @@ func TestClient(t *testing.T) {
 							}
 
 							return tx.Exec(ctx, "", options.WithCommit())
-						}, tx.NewSettings(tx.WithSerializableReadWrite()), nil)
+						}, tx.NewSettings(tx.WithSerializableReadWrite()).ToYdbQuerySettings(), nil)
 						require.NoError(t, err)
 					})
 				})

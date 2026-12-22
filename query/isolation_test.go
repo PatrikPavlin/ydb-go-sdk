@@ -30,7 +30,7 @@ func TestIsolation(t *testing.T) {
 		require.True(t, proto.Equal(control.ToYdbQueryTransactionControl(), execute.TxControl()),
 			"isolation %d", tt.isolation)
 		require.Equal(t, settings, tt.isolation.TxSettings())
-		require.Equal(t, settings, options.ParseDoTxOpts(nil, tt.isolation).TxSettings())
+		require.True(t, proto.Equal(settings.ToYdbQuerySettings(), options.ParseDoTxOpts(nil, tt.isolation).TxSettings()))
 
 		legacyControl := query.WithTxControl(control)
 		legacySettings := query.WithTxSettings(settings)
@@ -52,7 +52,7 @@ func TestIsolation(t *testing.T) {
 		} {
 			got := options.ParseDoTxOpts(nil, opts...)
 			require.False(t, got.HasIsolationConflict())
-			require.Equal(t, settings, got.TxSettings())
+			require.True(t, proto.Equal(settings.ToYdbQuerySettings(), got.TxSettings()))
 		}
 	}
 }

@@ -140,14 +140,21 @@ func TestClient_DoTx_ConflictingIsolationTrace(t *testing.T) {
 }
 
 func TestClient_DoTxSnapshotRO(t *testing.T) {
+	beginSnapshotRO := gomock.Cond(func(v any) bool {
+		req, ok := v.(*Ydb_Query.BeginTransactionRequest)
+
+		return ok && req.GetTxSettings().GetSnapshotReadOnly() != nil
+	})
+	executeSnapshotRO := gomock.Cond(func(v any) bool {
+		req, ok := v.(*Ydb_Query.ExecuteQueryRequest)
+
+		return ok && req.GetTxControl().GetBeginTx().GetSnapshotReadOnly() != nil && !req.GetTxControl().GetCommitTx()
+	})
+
 	t.Run("Eager", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		client := NewMockQueryServiceClient(ctrl)
-		client.EXPECT().BeginTransaction(gomock.Any(), gomock.Cond(func(v any) bool {
-			req, ok := v.(*Ydb_Query.BeginTransactionRequest)
-
-			return ok && req.GetTxSettings().GetSnapshotReadOnly() != nil
-		})).Return(&Ydb_Query.BeginTransactionResponse{
+		client.EXPECT().BeginTransaction(gomock.Any(), beginSnapshotRO).Return(&Ydb_Query.BeginTransactionResponse{
 			TxMeta: &Ydb_Query.TransactionMeta{Id: "tx-1"},
 		}, nil)
 		stubDoTxExecuteQuery(t, ctrl, client, gomock.Any())
@@ -158,19 +165,45 @@ func TestClient_DoTxSnapshotRO(t *testing.T) {
 		}, query.SnapshotRO, query.WithLazyTx(false))
 		require.NoError(t, err)
 	})
+	t.Run("EagerEquivalentSettings", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		client := NewMockQueryServiceClient(ctrl)
+		client.EXPECT().BeginTransaction(gomock.Any(), beginSnapshotRO).Return(&Ydb_Query.BeginTransactionResponse{
+			TxMeta: &Ydb_Query.TransactionMeta{Id: "tx-1"},
+		}, nil)
+		stubDoTxExecuteQuery(t, ctrl, client, gomock.Any())
+
+		opt := &changingDoTxSettingsOption{TransactionOption: query.WithSnapshotReadOnly()}
+		c := testClientWithDriverTrace(t, client, &trace.Query{})
+		err := c.DoTx(t.Context(), func(ctx context.Context, tx query.TxActor) error {
+			return tx.Exec(ctx, "SELECT 1")
+		}, query.WithTxSettings(query.TxSettings(opt)), query.SnapshotRO, query.WithLazyTx(false))
+		require.NoError(t, err)
+		require.Equal(t, 1, opt.calls)
+	})
 	t.Run("Lazy", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		client := NewMockQueryServiceClient(ctrl)
-		stubDoTxExecuteQuery(t, ctrl, client, gomock.Cond(func(v any) bool {
-			req, ok := v.(*Ydb_Query.ExecuteQueryRequest)
-
-			return ok && req.GetTxControl().GetBeginTx().GetSnapshotReadOnly() != nil && !req.GetTxControl().GetCommitTx()
-		}))
+		stubDoTxExecuteQuery(t, ctrl, client, executeSnapshotRO)
 
 		c := testClientWithDriverTrace(t, client, &trace.Query{})
 		err := c.DoTx(t.Context(), func(ctx context.Context, tx query.TxActor) error {
 			return tx.Exec(ctx, "SELECT 1")
 		}, query.SnapshotRO, query.WithLazyTx(true))
+		require.NoError(t, err)
+	})
+	t.Run("LazyEquivalentSettings", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		client := NewMockQueryServiceClient(ctrl)
+		stubDoTxExecuteQuery(t, ctrl, client, executeSnapshotRO)
+
+		defaults := query.TxSettings(query.WithSnapshotReadOnly())
+		c := testClientWithDriverTrace(t, client, &trace.Query{})
+		err := c.DoTx(t.Context(), func(ctx context.Context, tx query.TxActor) error {
+			defaults[0] = query.WithSerializableReadWrite()
+
+			return tx.Exec(ctx, "SELECT 1")
+		}, query.WithTxSettings(defaults), query.SnapshotRO, query.WithLazyTx(true))
 		require.NoError(t, err)
 	})
 }
@@ -275,4 +308,16 @@ func TestClient_Do_ComposedTrace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, driverOnSessionExecCalled, "driver-level OnSessionExec must not be dropped")
 	require.Equal(t, 1, callOnSessionExecCalled, "call-level OnSessionExec must be invoked inside Do")
+}
+
+type changingDoTxSettingsOption struct {
+	query.TransactionOption
+
+	calls int
+}
+
+func (opt *changingDoTxSettingsOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
+	opt.calls++
+	opt.TransactionOption.ApplyQueryTxSettingsOption(settings)
+	opt.TransactionOption = query.WithSerializableReadWrite()
 }

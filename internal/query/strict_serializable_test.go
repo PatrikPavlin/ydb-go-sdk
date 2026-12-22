@@ -165,7 +165,7 @@ func TestTransactionExecuteWithCommitTimestamp(t *testing.T) {
 	session.databaseIdentity = querytimestamp.NewIdentity("/db")
 	tx := &Transaction{
 		s: session, LazyID: baseTx.ID("tx"),
-		txSettings: query.TxSettings(query.WithStrictSerializableReadWrite()),
+		txSettings: query.TxSettings(query.WithStrictSerializableReadWrite()).ToYdbQuerySettings(),
 	}
 	result, err := tx.Query(t.Context(), "UPSERT INTO t ...", query.WithCommit())
 	require.NoError(t, err)
@@ -228,7 +228,7 @@ func TestCommitTransactionTimestamp(t *testing.T) {
 			session.databaseIdentity = querytimestamp.NewIdentity("/db")
 			tx := &Transaction{
 				s: session, LazyID: baseTx.ID("tx"),
-				txSettings: query.TxSettings(query.WithStrictSerializableReadWrite()),
+				txSettings: query.TxSettings(query.WithStrictSerializableReadWrite()).ToYdbQuerySettings(),
 			}
 			require.NoError(t, tx.CommitTx(t.Context()))
 			var provider query.CommitTimestampProvider = tx

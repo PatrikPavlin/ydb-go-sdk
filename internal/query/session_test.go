@@ -398,7 +398,7 @@ func TestSessionClosedOnUnLazyError(t *testing.T) {
 	tx := &Transaction{
 		LazyID:     baseTx.LazyID{},
 		s:          s,
-		txSettings: query.TxSettings(),
+		txSettings: query.TxSettings().ToYdbQuerySettings(),
 	}
 
 	err := tx.UnLazy(t.Context())
@@ -525,6 +525,34 @@ func TestSessionQueryArrowWrappedTxOptions(t *testing.T) {
 		_, err := s.QueryArrow(t.Context(), "SELECT 1", query.WithTxControl(control))
 		require.ErrorIs(t, err, query.ErrTxControlWithoutCommit)
 	}
+}
+
+func TestSessionReadCommittedTxControl(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := NewMockQueryServiceClient(ctrl)
+	s := newTestSessionWithClient("s", client, false)
+	control := query.WithTxControl(query.TxControl(query.BeginTx(readCommittedTxOption{})))
+	_, err := s.QueryArrow(t.Context(), "SELECT 1", control)
+	require.ErrorIs(t, err, query.ErrTxControlWithoutCommit)
+
+	override := query.BeginTx(query.WithSerializableReadWrite(), readCommittedTxOption{})
+	err = s.Exec(t.Context(), "SELECT 1", query.WithTxControl(query.TxControl(override)))
+	require.ErrorIs(t, err, query.ErrTxControlWithoutCommit)
+
+	stream := newExecuteQueryStreamMock(ctrl)
+	stream.EXPECT().Recv().Return(nil, io.EOF)
+	client.EXPECT().ExecuteQuery(gomock.Any(), gomock.Cond(func(v any) bool {
+		req := v.(*Ydb_Query.ExecuteQueryRequest)
+
+		return req.GetTxControl().GetBeginTx().GetReadCommittedReadWrite() != nil && req.GetTxControl().GetCommitTx()
+	})).Return(stream, nil)
+
+	r, err := s.QueryArrow(t.Context(), "SELECT 1", control, query.WithCommit())
+	require.NoError(t, err)
+	for _, partErr := range r.Parts(t.Context()) {
+		require.NoError(t, partErr)
+	}
+	require.NoError(t, r.Close(t.Context()))
 }
 
 func TestSessionQueryArrowTxControl(t *testing.T) {
@@ -776,6 +804,14 @@ func TestCreateSession(t *testing.T) {
 			})
 		})
 	})
+}
+
+type readCommittedTxOption struct{ query.TransactionOption }
+
+func (readCommittedTxOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
+	settings.TxMode = &Ydb_Query.TransactionSettings_ReadCommittedReadWrite{
+		ReadCommittedReadWrite: &Ydb_Query.ReadCommittedRWModeSettings{},
+	}
 }
 
 func newPooledSessionClosedRecorder(
