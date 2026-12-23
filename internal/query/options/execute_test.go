@@ -263,6 +263,7 @@ func TestThisOptionIsNotForExecuteOnTx(t *testing.T) {
 	txCtrl := (*txControlOption)(tx.NewControl(tx.WithTxID("test")))
 	// Should not panic
 	txCtrl.thisOptionIsNotForExecuteOnTx()
+	SnapshotRO.thisOptionIsNotForExecuteOnTx()
 }
 
 func TestWithResultFormatArrow(t *testing.T) {
