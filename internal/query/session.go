@@ -149,7 +149,7 @@ func (s *Session) begin(
 	tx query.Transaction, finalErr error,
 ) {
 	onDone := gtrace.QueryOnSessionBegin(s.trace, &ctx,
-		stack.FunctionID("github.com/ydb-platform/ydb-go-sdk/v3/internal/query.(*Session).Begin"), s)
+		stack.FunctionID("github.com/ydb-platform/ydb-go-sdk/v3/internal/query.(*Session).begin"), s)
 	defer func() {
 		if finalErr != nil {
 			s.onSessionErrorWithContext(ctx, finalErr)

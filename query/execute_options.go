@@ -36,6 +36,9 @@ func WithParameters(parameters params.Parameters) ExecuteOption {
 
 // WithTxControl sets the transaction control for a query.
 // Repeated controls or an [Isolation] must specify the same transaction, mode and commit flag.
+// Standalone queries return [ErrTxControlWithoutCommit] if the resulting mode
+// starts a read-write transaction without a commit, even for wrapped or custom options.
+// TransactionControl.IsBeginTxWithoutCommit only recognizes built-in options.
 func WithTxControl(txControl *tx.Control) ExecuteOption {
 	return options.WithTxControl(txControl)
 }

@@ -98,26 +98,67 @@ func TestClientExecRetryPreservesTxControl(t *testing.T) {
 	stream.EXPECT().Recv().Return(&Ydb_Query.ExecuteQueryResponsePart{Status: Ydb.StatusIds_SUCCESS}, nil)
 	stream.EXPECT().Recv().Return(nil, io.EOF)
 
-	committed := gomock.Cond(func(v any) bool {
-		return v.(*Ydb_Query.ExecuteQueryRequest).GetTxControl().GetCommitTx()
+	committedSerializable := gomock.Cond(func(v any) bool {
+		control := v.(*Ydb_Query.ExecuteQueryRequest).GetTxControl()
+
+		return control.GetCommitTx() && control.GetBeginTx().GetSerializableReadWrite() != nil
 	})
 	gomock.InOrder(
-		service.EXPECT().ExecuteQuery(gomock.Any(), committed).DoAndReturn(
+		service.EXPECT().ExecuteQuery(gomock.Any(), committedSerializable).DoAndReturn(
 			func(_ context.Context, req *Ydb_Query.ExecuteQueryRequest, _ ...grpc.CallOption) (
 				Ydb_Query_V1.QueryService_ExecuteQueryClient, error,
 			) {
 				req.TxControl.CommitTx = false
+				req.TxControl.GetBeginTx().TxMode = nil
 
 				return nil, xerrors.Transport(grpcStatus.Error(grpcCodes.Unavailable, ""))
 			},
 		),
-		service.EXPECT().ExecuteQuery(gomock.Any(), committed).Return(stream, nil),
+		service.EXPECT().ExecuteQuery(gomock.Any(), committedSerializable).Return(stream, nil),
 	)
 	client, err := newWithQueryServiceClient(ctx, service, nil, config.New(config.AllowImplicitSessions()))
 	require.NoError(t, err)
 	defer func() { _ = client.Close(ctx) }()
 
 	require.NoError(t, client.Exec(ctx, "SELECT 1", query.SerializableRW, query.WithIdempotent()))
+}
+
+func TestClientDoTxRetryPreservesTxSettings(t *testing.T) {
+	ctx := t.Context()
+	ctrl := gomock.NewController(t)
+	service := NewMockQueryServiceClient(ctrl)
+	snapshotRO := gomock.Cond(func(v any) bool {
+		return v.(*Ydb_Query.BeginTransactionRequest).GetTxSettings().GetSnapshotReadOnly() != nil
+	})
+	gomock.InOrder(
+		service.EXPECT().BeginTransaction(gomock.Any(), snapshotRO).DoAndReturn(
+			func(_ context.Context, req *Ydb_Query.BeginTransactionRequest, _ ...grpc.CallOption) (
+				*Ydb_Query.BeginTransactionResponse, error,
+			) {
+				req.TxSettings.TxMode = nil
+
+				return nil, xerrors.Operation(xerrors.WithStatusCode(Ydb.StatusIds_BAD_SESSION))
+			},
+		),
+		service.EXPECT().BeginTransaction(gomock.Any(), snapshotRO).Return(&Ydb_Query.BeginTransactionResponse{
+			Status: Ydb.StatusIds_SUCCESS,
+			TxMeta: &Ydb_Query.TransactionMeta{Id: "tx-1"},
+		}, nil),
+		service.EXPECT().CommitTransaction(gomock.Any(), gomock.Any()).Return(&Ydb_Query.CommitTransactionResponse{
+			Status: Ydb.StatusIds_SUCCESS,
+		}, nil),
+	)
+	p := testPool(t, func(context.Context) (*Session, error) {
+		return newTestSessionWithClient("123", service, false), nil
+	})
+	defer func() { _ = p.Close(ctx) }()
+
+	err := doTx(ctx, p, func(_ context.Context, tx query.TxActor) error {
+		require.Equal(t, "tx-1", tx.ID())
+
+		return nil
+	}, options.SnapshotRO.TxSettings().ToYdbQuerySettings(), nil)
+	require.NoError(t, err)
 }
 
 func TestClient(t *testing.T) {

@@ -121,7 +121,10 @@ func (t txCommitOption) applyExecuteOption(s *executeSettings) {
 }
 
 func (txControl *txControlOption) applyExecuteOption(s *executeSettings) {
-	control := (*tx.Control)(txControl).ToYdbQueryTransactionControl()
+	s.setTxControl((*tx.Control)(txControl).ToYdbQueryTransactionControl())
+}
+
+func (s *executeSettings) setTxControl(control *Ydb_Query.TransactionControl) {
 	if s.txControlSet {
 		if !proto.Equal(s.txControl, control) {
 			s.isolationConflict = true

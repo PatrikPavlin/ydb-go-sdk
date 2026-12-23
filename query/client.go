@@ -106,6 +106,8 @@ type (
 
 		// ExecuteScript starts long executing script with polling results later.
 		// It returns an error if passed an [Isolation] option.
+		// A zero-value [TransactionControl] is accepted and omitted from the request.
+		// It still conflicts with an explicit [ImplicitTxControl] in either order.
 		//
 		// Experimental: https://github.com/ydb-platform/ydb-go-sdk/blob/master/VERSIONING.md#experimental
 		ExecuteScript(

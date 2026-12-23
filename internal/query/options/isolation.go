@@ -1,6 +1,10 @@
 package options
 
-import "github.com/ydb-platform/ydb-go-sdk/v3/internal/tx"
+import (
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
+
+	"github.com/ydb-platform/ydb-go-sdk/v3/internal/tx"
+)
 
 type Isolation int
 
@@ -16,31 +20,45 @@ const (
 
 // TxSettings returns the transaction settings for Session.Begin.
 func (iso Isolation) TxSettings() tx.Settings {
+	return tx.NewSettings(iso.mode())
+}
+
+func (iso Isolation) mode() tx.SettingsOption {
 	switch iso {
 	case SerializableRW:
-		return tx.NewSettings(tx.WithSerializableReadWrite())
+		return tx.WithSerializableReadWrite()
 	case StrictSerializableRW:
-		return tx.NewSettings(tx.WithStrictSerializableReadWrite())
+		return tx.WithStrictSerializableReadWrite()
 	case SnapshotRO:
-		return tx.NewSettings(tx.WithSnapshotReadOnly())
+		return tx.WithSnapshotReadOnly()
 	case SnapshotRW:
-		return tx.NewSettings(tx.WithSnapshotReadWrite())
+		return tx.WithSnapshotReadWrite()
 	case OnlineRO:
-		return tx.NewSettings(tx.WithOnlineReadOnly())
+		return tx.WithOnlineReadOnly()
 	case OnlineROWithInconsistentReads:
-		return tx.NewSettings(tx.WithOnlineReadOnly(tx.WithInconsistentReads()))
+		return tx.WithOnlineReadOnly(tx.WithInconsistentReads())
 	case StaleRO:
-		return tx.NewSettings(tx.WithStaleReadOnly())
+		return tx.WithStaleReadOnly()
 	default:
 		panic("unknown transaction isolation")
 	}
 }
 
+func builtInQuerySettings(mode tx.SettingsOption) *Ydb_Query.TransactionSettings {
+	settings := &Ydb_Query.TransactionSettings{}
+	mode.ApplyQueryTxSettingsOption(settings)
+
+	return settings
+}
+
 func (iso Isolation) applyExecuteOption(s *executeSettings) {
 	s.hasIsolation = true
-	WithTxControl(tx.NewControl(tx.BeginTx(iso.TxSettings()...), tx.CommitTx())).applyExecuteOption(s)
+	s.setTxControl(&Ydb_Query.TransactionControl{
+		TxSelector: &Ydb_Query.TransactionControl_BeginTx{BeginTx: builtInQuerySettings(iso.mode())},
+		CommitTx:   true,
+	})
 }
 
 func (iso Isolation) applyDoTxOption(s *doTxSettings) {
-	WithTxSettings(iso.TxSettings()).applyDoTxOption(s)
+	s.setTxSettings(builtInQuerySettings(iso.mode()))
 }

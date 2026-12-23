@@ -614,6 +614,42 @@ func TestSessionRejectsConflictingTxOptions(t *testing.T) {
 	}
 }
 
+func TestSessionRejectsConflictingSharedTxOptions(t *testing.T) {
+	for _, allowInconsistentReads := range []bool{false, true} {
+		t.Run(fmt.Sprintf("First=%v", allowInconsistentReads), func(t *testing.T) {
+			s := newTestSessionWithClient("s", NewMockQueryServiceClient(gomock.NewController(t)), false)
+			mode := &Ydb_Query.OnlineModeSettings{}
+			control := func(allowInconsistentReads bool) query.ExecuteOption {
+				return query.WithTxControl(query.TxControl(query.BeginTx(sharedOnlineModeOption{
+					mode: mode, allowInconsistentReads: allowInconsistentReads,
+				}), query.CommitTx()))
+			}
+
+			err := s.Exec(t.Context(), "SELECT 1", control(allowInconsistentReads), control(!allowInconsistentReads))
+			require.ErrorIs(t, err, errConflictingTxOptions)
+		})
+	}
+}
+
+func TestLazyTransactionRetainsSharedTxSettings(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := NewMockQueryServiceClient(ctrl)
+	s := newTestSessionWithClient("s", client, true)
+	mode := &Ydb_Query.OnlineModeSettings{}
+	tx, err := s.Begin(t.Context(), query.TxSettings(sharedOnlineModeOption{mode: mode}))
+	require.NoError(t, err)
+
+	query.TxSettings(sharedOnlineModeOption{mode: mode, allowInconsistentReads: true}).ToYdbQuerySettings()
+
+	stubDoTxExecuteQuery(t, ctrl, client, gomock.Cond(func(req any) bool {
+		settings := req.(*Ydb_Query.ExecuteQueryRequest).GetTxControl().GetBeginTx().GetOnlineReadOnly()
+
+		return settings != nil && !settings.GetAllowInconsistentReads()
+	}))
+	require.NoError(t, tx.Exec(t.Context(), "SELECT 1"))
+	require.NoError(t, tx.CommitTx(t.Context()))
+}
+
 func TestDoTxRejectsConflictingTxOptions(t *testing.T) {
 	c := testClientWithDriverTrace(t, NewMockQueryServiceClient(gomock.NewController(t)), &trace.Query{})
 	defer func() { _ = c.Close(t.Context()) }()
@@ -880,4 +916,16 @@ func TestTransactionTraceWithCommit(t *testing.T) {
 			})
 		})
 	}
+}
+
+type sharedOnlineModeOption struct {
+	query.TransactionOption
+
+	mode                   *Ydb_Query.OnlineModeSettings
+	allowInconsistentReads bool
+}
+
+func (o sharedOnlineModeOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
+	o.mode.AllowInconsistentReads = o.allowInconsistentReads
+	settings.TxMode = &Ydb_Query.TransactionSettings_OnlineReadOnly{OnlineReadOnly: o.mode}
 }

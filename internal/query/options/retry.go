@@ -123,11 +123,14 @@ func (opts RetryOptionsOption) applyDoTxOption(s *doTxSettings) {
 }
 
 func (opt doTxSettingsOption) applyDoTxOption(opts *doTxSettings) {
-	settings := opt.txSettings.ToYdbQuerySettings()
-	if opts.txSettings == nil {
-		opts.txSettings = proto.CloneOf(settings)
-	} else if !proto.Equal(opts.txSettings, settings) {
-		opts.isolationConflict = true
+	opts.setTxSettings(opt.txSettings.ToYdbQuerySettings())
+}
+
+func (s *doTxSettings) setTxSettings(settings *Ydb_Query.TransactionSettings) {
+	if s.txSettings == nil {
+		s.txSettings = settings
+	} else if !proto.Equal(s.txSettings, settings) {
+		s.isolationConflict = true
 	}
 }
 
@@ -196,7 +199,7 @@ func ParseDoTxOpts(t *trace.Query, opts ...DoTxOption) (s *doTxSettings) {
 		}
 	}
 	if s.txSettings == nil {
-		s.txSettings = tx.NewSettings(tx.WithDefaultTxMode()).ToYdbQuerySettings()
+		s.txSettings = builtInQuerySettings(tx.WithDefaultTxMode())
 	}
 
 	return s

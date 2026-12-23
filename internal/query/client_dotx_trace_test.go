@@ -24,7 +24,9 @@ func stubDoTxExecuteQuery(
 
 	stream := newExecuteQueryStreamMock(ctrl)
 	stream.EXPECT().Recv().DoAndReturn(func() (*Ydb_Query.ExecuteQueryResponsePart, error) {
-		client.EXPECT().CommitTransaction(gomock.Any(), gomock.Any()).Return(&Ydb_Query.CommitTransactionResponse{
+		client.EXPECT().CommitTransaction(gomock.Any(), gomock.Cond(func(v any) bool {
+			return v.(*Ydb_Query.CommitTransactionRequest).GetTxId() == "tx-1"
+		})).Return(&Ydb_Query.CommitTransactionResponse{
 			Status: Ydb.StatusIds_SUCCESS,
 		}, nil)
 
@@ -145,6 +147,11 @@ func TestClient_DoTxSnapshotRO(t *testing.T) {
 
 		return ok && req.GetTxSettings().GetSnapshotReadOnly() != nil
 	})
+	executeByID := gomock.Cond(func(v any) bool {
+		control := v.(*Ydb_Query.ExecuteQueryRequest).GetTxControl()
+
+		return control.GetTxId() == "tx-1" && !control.GetCommitTx()
+	})
 	executeSnapshotRO := gomock.Cond(func(v any) bool {
 		req, ok := v.(*Ydb_Query.ExecuteQueryRequest)
 
@@ -157,7 +164,7 @@ func TestClient_DoTxSnapshotRO(t *testing.T) {
 		client.EXPECT().BeginTransaction(gomock.Any(), beginSnapshotRO).Return(&Ydb_Query.BeginTransactionResponse{
 			TxMeta: &Ydb_Query.TransactionMeta{Id: "tx-1"},
 		}, nil)
-		stubDoTxExecuteQuery(t, ctrl, client, gomock.Any())
+		stubDoTxExecuteQuery(t, ctrl, client, executeByID)
 
 		c := testClientWithDriverTrace(t, client, &trace.Query{})
 		err := c.DoTx(t.Context(), func(ctx context.Context, tx query.TxActor) error {
@@ -171,7 +178,7 @@ func TestClient_DoTxSnapshotRO(t *testing.T) {
 		client.EXPECT().BeginTransaction(gomock.Any(), beginSnapshotRO).Return(&Ydb_Query.BeginTransactionResponse{
 			TxMeta: &Ydb_Query.TransactionMeta{Id: "tx-1"},
 		}, nil)
-		stubDoTxExecuteQuery(t, ctrl, client, gomock.Any())
+		stubDoTxExecuteQuery(t, ctrl, client, executeByID)
 
 		opt := &changingDoTxSettingsOption{TransactionOption: query.WithSnapshotReadOnly()}
 		c := testClientWithDriverTrace(t, client, &trace.Query{})

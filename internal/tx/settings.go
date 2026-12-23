@@ -3,30 +3,10 @@ package tx
 import (
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Table"
+	"google.golang.org/protobuf/proto"
 )
 
 var (
-	querySerializableReadWrite = &Ydb_Query.TransactionSettings_SerializableReadWrite{
-		SerializableReadWrite: &Ydb_Query.SerializableModeSettings{},
-	}
-	queryStrictSerializableReadWrite = &Ydb_Query.TransactionSettings_StrictSerializableReadWrite{
-		StrictSerializableReadWrite: &Ydb_Query.StrictSerializableRWModeSettings{},
-	}
-	queryStaleReadOnly = &Ydb_Query.TransactionSettings_StaleReadOnly{
-		StaleReadOnly: &Ydb_Query.StaleModeSettings{},
-	}
-	querySnapshotReadOnly = &Ydb_Query.TransactionSettings_SnapshotReadOnly{
-		SnapshotReadOnly: &Ydb_Query.SnapshotModeSettings{},
-	}
-	querySnapshotReadWrite = &Ydb_Query.TransactionSettings_SnapshotReadWrite{
-		SnapshotReadWrite: &Ydb_Query.SnapshotRWModeSettings{},
-	}
-	queryOnlineReadOnlyAllowInconsistentReads = &Ydb_Query.TransactionSettings_OnlineReadOnly{
-		OnlineReadOnly: &Ydb_Query.OnlineModeSettings{AllowInconsistentReads: true},
-	}
-	queryOnlineReadOnlyForbidInconsistentReads = &Ydb_Query.TransactionSettings_OnlineReadOnly{
-		OnlineReadOnly: &Ydb_Query.OnlineModeSettings{AllowInconsistentReads: false},
-	}
 	tableSerializableReadWrite = &Ydb_Table.TransactionSettings_SerializableReadWrite{
 		SerializableReadWrite: &Ydb_Table.SerializableModeSettings{},
 	}
@@ -69,15 +49,7 @@ func (opts Settings) applyTableTxSelector(txControl *Ydb_Table.TransactionContro
 }
 
 func (opts Settings) applyQueryTxSelector(txControl *Ydb_Query.TransactionControl) {
-	beginTx := &Ydb_Query.TransactionControl_BeginTx{
-		BeginTx: &Ydb_Query.TransactionSettings{},
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt.ApplyQueryTxSettingsOption(beginTx.BeginTx)
-		}
-	}
-	txControl.TxSelector = beginTx
+	txControl.TxSelector = &Ydb_Query.TransactionControl_BeginTx{BeginTx: opts.ToYdbQuerySettings()}
 }
 
 func (opts Settings) ToYdbQuerySettings() *Ydb_Query.TransactionSettings {
@@ -88,7 +60,7 @@ func (opts Settings) ToYdbQuerySettings() *Ydb_Query.TransactionSettings {
 		}
 	}
 
-	return txSettings
+	return proto.CloneOf(txSettings)
 }
 
 func (opts Settings) ToYdbTableSettings() *Ydb_Table.TransactionSettings {
@@ -120,7 +92,9 @@ func (serializableReadWriteTxSettingsOption) ApplyTableTxSettingsOption(settings
 }
 
 func (serializableReadWriteTxSettingsOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
-	settings.TxMode = querySerializableReadWrite
+	settings.TxMode = &Ydb_Query.TransactionSettings_SerializableReadWrite{
+		SerializableReadWrite: &Ydb_Query.SerializableModeSettings{},
+	}
 }
 
 func WithSerializableReadWrite() SettingsOption {
@@ -136,7 +110,9 @@ func (strictSerializableReadWriteTxSettingsOption) ApplyTableTxSettingsOption(_ 
 }
 
 func (strictSerializableReadWriteTxSettingsOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
-	settings.TxMode = queryStrictSerializableReadWrite
+	settings.TxMode = &Ydb_Query.TransactionSettings_StrictSerializableReadWrite{
+		StrictSerializableReadWrite: &Ydb_Query.StrictSerializableRWModeSettings{},
+	}
 }
 
 func WithStrictSerializableReadWrite() SettingsOption {
@@ -152,7 +128,9 @@ func (snapshotReadOnlyTxSettingsOption) ApplyTableTxSettingsOption(settings *Ydb
 }
 
 func (snapshotReadOnlyTxSettingsOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
-	settings.TxMode = querySnapshotReadOnly
+	settings.TxMode = &Ydb_Query.TransactionSettings_SnapshotReadOnly{
+		SnapshotReadOnly: &Ydb_Query.SnapshotModeSettings{},
+	}
 }
 
 func WithSnapshotReadOnly() SettingsOption {
@@ -168,7 +146,9 @@ func (snapshotReadWriteTxSettingsOption) ApplyTableTxSettingsOption(settings *Yd
 }
 
 func (snapshotReadWriteTxSettingsOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
-	settings.TxMode = querySnapshotReadWrite
+	settings.TxMode = &Ydb_Query.TransactionSettings_SnapshotReadWrite{
+		SnapshotReadWrite: &Ydb_Query.SnapshotRWModeSettings{},
+	}
 }
 
 func WithSnapshotReadWrite() SettingsOption {
@@ -184,7 +164,9 @@ func (staleReadOnlySettingsOption) ApplyTableTxSettingsOption(settings *Ydb_Tabl
 }
 
 func (staleReadOnlySettingsOption) ApplyQueryTxSettingsOption(settings *Ydb_Query.TransactionSettings) {
-	settings.TxMode = queryStaleReadOnly
+	settings.TxMode = &Ydb_Query.TransactionSettings_StaleReadOnly{
+		StaleReadOnly: &Ydb_Query.StaleModeSettings{},
+	}
 }
 
 func WithStaleReadOnly() SettingsOption {
@@ -221,10 +203,8 @@ func (opts onlineReadOnlySettingsOption) ApplyQueryTxSettingsOption(settings *Yd
 			opt.applyTxOnlineReadOnlyOption(&ro)
 		}
 	}
-	if ro {
-		settings.TxMode = queryOnlineReadOnlyAllowInconsistentReads
-	} else {
-		settings.TxMode = queryOnlineReadOnlyForbidInconsistentReads
+	settings.TxMode = &Ydb_Query.TransactionSettings_OnlineReadOnly{
+		OnlineReadOnly: &Ydb_Query.OnlineModeSettings{AllowInconsistentReads: bool(ro)},
 	}
 }
 

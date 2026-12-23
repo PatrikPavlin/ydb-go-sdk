@@ -37,7 +37,7 @@ func TestClientExecuteScriptOperationParams(t *testing.T) {
 				Metadata: xtest.Must(anypb.New(&Ydb_Query.ExecuteScriptMetadata{ExecutionId: "123"})),
 			}, nil
 		},
-	).Times(2)
+	).Times(3)
 
 	c := &Client{
 		config: config.New(),
@@ -60,7 +60,10 @@ func TestClientExecuteScriptOperationParams(t *testing.T) {
 	// the server rejects a script execution request with the sync operation mode
 	require.Equal(t, Ydb_Operations.OperationParams_ASYNC, params.GetOperationMode())
 
-	_, err = c.ExecuteScript(ctx, "SELECT 1", time.Hour, query.WithTxControl(new(query.TransactionControl)))
+	empty := query.WithTxControl(new(query.TransactionControl))
+	_, err = c.ExecuteScript(ctx, "SELECT 1", time.Hour, empty)
+	require.NoError(t, err)
+	_, err = c.ExecuteScript(ctx, "SELECT 1", time.Hour, empty, empty)
 	require.NoError(t, err)
 }
 
@@ -71,9 +74,14 @@ func TestExecuteScriptRejectsIsolation(t *testing.T) {
 	_, err := c.ExecuteScript(t.Context(), "SELECT 1", time.Hour, query.SnapshotRO)
 	require.ErrorIs(t, err, errScriptIsolation)
 
-	control := query.WithTxControl(query.ImplicitTxControl())
-	_, err = c.ExecuteScript(t.Context(), "SELECT 1", time.Hour,
-		control, query.WithTxControl(query.StaleReadOnlyTxControl()),
-	)
-	require.ErrorIs(t, err, errConflictingTxOptions)
+	implicit := query.WithTxControl(query.ImplicitTxControl())
+	empty := query.WithTxControl(new(query.TransactionControl))
+	for _, opts := range [][]query.ExecuteOption{
+		{implicit, query.WithTxControl(query.StaleReadOnlyTxControl())},
+		{implicit, empty},
+		{empty, implicit},
+	} {
+		_, err = c.ExecuteScript(t.Context(), "SELECT 1", time.Hour, opts...)
+		require.ErrorIs(t, err, errConflictingTxOptions)
+	}
 }
