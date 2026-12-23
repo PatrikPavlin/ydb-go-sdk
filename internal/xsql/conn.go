@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 
+	"github.com/ydb-platform/ydb-go-sdk/v3/internal/params"
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/stack"
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/xcontext"
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/xerrors"
@@ -17,6 +18,7 @@ type Conn struct {
 
 	cc        common.Conn
 	currentTx *Tx
+	broken    bool
 	ctx       context.Context //nolint:containedctx
 
 	connector *Connector
@@ -39,6 +41,10 @@ func (c *Conn) Ping(ctx context.Context) (finalErr error) {
 	defer func() {
 		onDone(finalErr)
 	}()
+
+	if c.broken {
+		return xerrors.WithStackTrace(errBrokenConn)
+	}
 
 	if err := c.cc.Ping(ctx); err != nil {
 		return xerrors.WithStackTrace(badconn.Map(err))
@@ -76,6 +82,10 @@ func (c *Conn) BeginTx(ctx context.Context, opts driver.TxOptions) (_ driver.Tx,
 		return nil, xerrors.WithStackTrace(xerrors.AlreadyHasTx(c.currentTx.ID()))
 	}
 
+	if c.broken {
+		return nil, xerrors.WithStackTrace(errBrokenConn)
+	}
+
 	tx, err := c.cc.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, xerrors.WithStackTrace(badconn.Map(err))
@@ -110,7 +120,7 @@ func (c *Conn) Close() (finalErr error) {
 // database/sql calls IsValid before reusing a connection from the pool.
 // If IsValid returns false, the connection is discarded and a new one is requested.
 func (c *Conn) IsValid() bool {
-	return c.cc.IsValid()
+	return !c.broken && c.cc.IsValid()
 }
 
 // ResetSession implements driver.SessionResetter.
@@ -162,6 +172,10 @@ func (c *Conn) PrepareContext(ctx context.Context, sql string) (_ driver.Stmt, f
 		onDone(finalErr)
 	}()
 
+	if c.broken {
+		return nil, xerrors.WithStackTrace(errBrokenConn)
+	}
+
 	if !c.cc.IsValid() {
 		return nil, xerrors.WithStackTrace(xerrors.Retryable(errNotReadyConn,
 			xerrors.Invalid(c),
@@ -170,11 +184,23 @@ func (c *Conn) PrepareContext(ctx context.Context, sql string) (_ driver.Stmt, f
 	}
 
 	return &Stmt{
-		conn:      c,
-		processor: c.cc,
-		ctx:       ctx,
-		sql:       sql,
+		conn: c,
+		ctx:  ctx,
+		sql:  sql,
 	}, nil
+}
+
+// sql.Stmt caches a driver.Stmt for each connection and reuses it both inside and outside of transactions,
+// so the executor must be chosen on each execution and not when the statement is prepared.
+func (c *Conn) executor() interface {
+	Exec(ctx context.Context, sql string, params *params.Params) (driver.Result, error)
+	Query(ctx context.Context, sql string, params *params.Params) (common.Rows, error)
+} {
+	if c.currentTx != nil {
+		return c.currentTx.tx
+	}
+
+	return c.cc
 }
 
 func (c *Conn) QueryContext(ctx context.Context, sql string, args []driver.NamedValue) (
@@ -187,6 +213,10 @@ func (c *Conn) QueryContext(ctx context.Context, sql string, args []driver.Named
 	defer func() {
 		onDone(finalErr)
 	}()
+
+	if c.broken {
+		return nil, xerrors.WithStackTrace(errBrokenConn)
+	}
 
 	sql, params, err := c.toYdb(sql, args...)
 	if err != nil {
@@ -202,16 +232,7 @@ func (c *Conn) QueryContext(ctx context.Context, sql string, args []driver.Named
 		return newRows(ctx, rowByAstPlan(ast, plan)), nil
 	}
 
-	if c.currentTx != nil {
-		rows, err := c.currentTx.tx.Query(ctx, sql, params)
-		if err != nil {
-			return nil, xerrors.WithStackTrace(badconn.Map(err))
-		}
-
-		return newRows(ctx, rows), nil
-	}
-
-	result, err := c.cc.Query(ctx, sql, params)
+	result, err := c.executor().Query(ctx, sql, params)
 	if err != nil {
 		return nil, xerrors.WithStackTrace(badconn.Map(err))
 	}
@@ -230,24 +251,35 @@ func (c *Conn) ExecContext(ctx context.Context, sql string, args []driver.NamedV
 		onDone(finalErr)
 	}()
 
+	if c.broken {
+		return nil, xerrors.WithStackTrace(errBrokenConn)
+	}
+
 	sql, params, err := c.toYdb(sql, args...)
 	if err != nil {
 		return nil, xerrors.WithStackTrace(err)
 	}
 
-	if c.currentTx != nil {
-		result, err := c.currentTx.tx.Exec(ctx, sql, params)
-		if err != nil {
-			return nil, xerrors.WithStackTrace(badconn.Map(err))
-		}
-
-		return result, nil
-	}
-
-	result, err := c.cc.Exec(ctx, sql, params)
+	result, err := c.executor().Exec(ctx, sql, params)
 	if err != nil {
-		return nil, xerrors.WithStackTrace(badconn.Map(err))
+		return nil, xerrors.WithStackTrace(c.mapExecError(err))
 	}
 
 	return result, nil
+}
+
+func (c *Conn) mapExecError(err error) error {
+	mapped := badconn.Map(err)
+	if !xerrors.Is(mapped, driver.ErrBadConn) {
+		return mapped
+	}
+
+	if _, errType, _ := xerrors.Check(err); errType == xerrors.TypeRetryable {
+		return mapped
+	}
+
+	// Discard the session through IsValid without asking database/sql to replay the write.
+	c.broken = true
+
+	return err
 }

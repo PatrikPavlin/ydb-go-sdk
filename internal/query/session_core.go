@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
 	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb_Query"
 	"google.golang.org/grpc"
+	grpcCodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3/internal/balancer"
@@ -119,11 +120,25 @@ func (core *sessionCore) checkCloseHint(md metadata.MD) {
 	}
 }
 
+func (core *sessionCore) withNodeID(ctx context.Context) context.Context {
+	return balancerContext.WithNodeID(ctx, core.NodeID())
+}
+
 type Option func(*sessionCore)
 
 func WithConn(cc grpc.ClientConnInterface) Option {
 	return func(c *sessionCore) {
-		c.cc = cc
+		if cc != nil {
+			c.cc = conn.WithContextModifier(cc, func(ctx context.Context) context.Context {
+				return meta.WithTrailerCallback(c.withNodeID(ctx), c.checkCloseHint)
+			})
+		}
+	}
+}
+
+func withSQLConn(cc grpc.ClientConnInterface) Option {
+	return func(c *sessionCore) {
+		c.cc = conn.WithContextModifier(cc, c.withNodeID)
 	}
 }
 
@@ -164,7 +179,7 @@ func WithRegisterCloseCancel(register func(context.CancelFunc) func()) Option {
 }
 
 func Open(
-	ctx context.Context, client Ydb_Query_V1.QueryServiceClient, opts ...Option,
+	ctx, waitCtx context.Context, client Ydb_Query_V1.QueryServiceClient, opts ...Option,
 ) (_ *sessionCore, finalErr error) {
 	core := &sessionCore{
 		Client: client,
@@ -197,11 +212,7 @@ func Open(
 	}
 
 	if core.cc != nil {
-		core.Client = Ydb_Query_V1.NewQueryServiceClient(
-			conn.WithContextModifier(core.cc, func(ctx context.Context) context.Context {
-				return meta.WithTrailerCallback(balancerContext.WithNodeID(ctx, core.NodeID()), core.checkCloseHint)
-			}),
-		)
+		core.Client = Ydb_Query_V1.NewQueryServiceClient(core.cc)
 		if core.protoWireDecoding {
 			core.Client = WireQueryClient(core.Client)
 		}
@@ -210,8 +221,13 @@ func Open(
 	core.id = response.GetSessionId()
 	core.nodeID = uint32(response.GetNodeId())
 
-	if err = core.attach(ctx); err != nil {
-		_ = core.deleteSession(ctx)
+	if err = core.attach(ctx, waitCtx); err != nil {
+		if waitCtx.Err() != nil {
+			deleteCtx := xcontext.ValueOnly(ctx)
+			go func() { _ = core.deleteSession(deleteCtx) }()
+		} else {
+			_ = core.deleteSession(ctx)
+		}
 
 		return nil, xerrors.WithStackTrace(err)
 	}
@@ -221,7 +237,7 @@ func Open(
 	return core, nil
 }
 
-func (core *sessionCore) attach(ctx context.Context) (finalErr error) {
+func (core *sessionCore) attach(ctx, waitCtx context.Context) (finalErr error) {
 	onDone := gtrace.QueryOnSessionAttach(core.Trace, &ctx,
 		stack.FunctionID("github.com/ydb-platform/ydb-go-sdk/v3/internal/query.(*sessionCore).attach"),
 		core,
@@ -231,31 +247,25 @@ func (core *sessionCore) attach(ctx context.Context) (finalErr error) {
 	}()
 
 	attachCtx, cancelAttach := context.WithCancel(xcontext.ValueOnly(ctx))
-	defer func() {
-		if finalErr != nil {
-			cancelAttach()
+	var stop func() bool
+	if waitCtx.Done() != nil {
+		stop = context.AfterFunc(waitCtx, cancelAttach)
+	}
+
+	attachStream, err := core.startAttach(attachCtx)
+	if stop != nil {
+		stop()
+	}
+	if waitErr := waitCtx.Err(); waitErr != nil && (err == nil || xerrors.IsContextError(err)) {
+		err = xerrors.TransportError(err)
+		if err == nil || xerrors.IsTransportError(err, grpcCodes.Canceled) {
+			err = waitErr
 		}
-	}()
-
-	attachStream, err := core.Client.AttachSession(attachCtx, &Ydb_Query.AttachSessionRequest{
-		SessionId: core.id,
-	})
-	if err != nil {
-		return xerrors.WithStackTrace(err)
 	}
-
-	msg, err := attachStream.Recv()
 	if err != nil {
+		cancelAttach()
+
 		return xerrors.WithStackTrace(err)
-	}
-
-	switch {
-	case msg.GetSessionShutdown() != nil:
-		return xerrors.WithStackTrace(errSessionShutdownHint)
-	case msg.GetNodeShutdown() != nil:
-		conn.Penalize(attachStream.Context(), conn.ErrNodeShutdown)
-
-		return xerrors.WithStackTrace(conn.ErrNodeShutdown)
 	}
 
 	core.cancelAttach = cancelAttach
@@ -271,6 +281,31 @@ func (core *sessionCore) attach(ctx context.Context) (finalErr error) {
 	}
 
 	return nil
+}
+
+func (core *sessionCore) startAttach(ctx context.Context) (Ydb_Query_V1.QueryService_AttachSessionClient, error) {
+	stream, err := core.Client.AttachSession(ctx, &Ydb_Query.AttachSessionRequest{
+		SessionId: core.id,
+	})
+	if err != nil {
+		return nil, xerrors.WithStackTrace(err)
+	}
+
+	msg, err := stream.Recv()
+	if err != nil {
+		return nil, xerrors.WithStackTrace(err)
+	}
+
+	switch {
+	case msg.GetSessionShutdown() != nil:
+		return nil, xerrors.WithStackTrace(errSessionShutdownHint)
+	case msg.GetNodeShutdown() != nil:
+		conn.Penalize(stream.Context(), conn.ErrNodeShutdown)
+
+		return nil, xerrors.WithStackTrace(conn.ErrNodeShutdown)
+	}
+
+	return stream, nil
 }
 
 func (core *sessionCore) listenAttachStream(attachStream Ydb_Query_V1.QueryService_AttachSessionClient) {
